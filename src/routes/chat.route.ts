@@ -5,6 +5,7 @@ import { validateBody, validateParams } from '../middlewares/validate.middleware
 import {
   block,
   blockStatus,
+  clearConversation,
   editMessage,
   getConversations,
   getMessages,
@@ -34,6 +35,11 @@ chatRouter.patch(
   validateParams(chatMessageParamSchema),
   validateBody(sendMessageSchema),
   editMessage,
+);
+chatRouter.delete(
+  '/:bookingId/messages',
+  validateParams(bookingIdParamSchema),
+  clearConversation,
 );
 chatRouter.delete(
   '/:bookingId/messages/:messageId',

@@ -186,6 +186,32 @@ export async function deleteMessage(
   });
 }
 
+/**
+ * Bersihkan seluruh pesan antara dua pengguna pada semua booking mereka.
+ * Pesan di-soft delete agar tidak muncul lagi di daftar maupun percakapan.
+ */
+export async function clearMessages(
+  bookingId: string,
+  userId: string,
+): Promise<void> {
+  const booking = await pastikanBisaChat(pool, bookingId, userId);
+  const contactId = booking.tenant_id === userId ? booking.host_id : booking.tenant_id;
+
+  await pool.query(
+    `UPDATE chat_messages cm
+     SET deleted_at = NOW()
+     FROM bookings b
+     JOIN places p ON p.id = b.place_id
+     WHERE cm.booking_id = b.id
+       AND cm.deleted_at IS NULL
+       AND (
+         (b.tenant_id = $1::integer AND p.host_id = $2::integer)
+         OR (b.tenant_id = $2::integer AND p.host_id = $1::integer)
+       )`,
+    [userId, contactId],
+  );
+}
+
 /** Blokir kontak; sisi mana pun bisa membuka blokir. */
 export async function blockContact(bookingId: string, userId: string): Promise<void> {
   const booking = await pastikanBisaChat(pool, bookingId, userId);
@@ -267,7 +293,8 @@ export async function listConversations(userId: string): Promise<ChatConversatio
        SELECT body, created_at FROM chat_messages
        WHERE booking_id = b.id AND deleted_at IS NULL ORDER BY id DESC LIMIT 1
      ) lm ON true
-     WHERE b.tenant_id = $1::integer OR p.host_id = $1::integer
+     WHERE (b.tenant_id = $1::integer OR p.host_id = $1::integer)
+       AND lm.body IS NOT NULL
      ORDER BY b.id DESC`,
     [userId],
   );

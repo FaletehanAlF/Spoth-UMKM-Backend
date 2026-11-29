@@ -4,6 +4,7 @@ import { sendSuccess } from '../utils/api-response.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { paramString } from '../utils/validators.js';
 import {
+  clearMessages,
   deleteMessage,
   blockContact,
   getBlockStatus,
@@ -55,6 +56,12 @@ export const removeMessage = asyncHandler(async (req: Request, res: Response): P
     req.user!.id,
   );
   sendSuccess(res, 200, 'Pesan berhasil dihapus');
+});
+
+/** DELETE /api/chat/:bookingId/messages */
+export const clearConversation = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  await clearMessages(paramString(req.params.bookingId), req.user!.id);
+  sendSuccess(res, 200, 'Chat dibersihkan');
 });
 
 /** POST /api/chat/:bookingId/block */
