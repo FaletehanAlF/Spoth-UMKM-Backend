@@ -595,7 +595,6 @@ export async function listConversations(userId: string): Promise<ChatConversatio
        WHERE booking_id = b.id AND deleted_at IS NULL ORDER BY id DESC LIMIT 1
      ) lm ON true
      WHERE (b.tenant_id = $1::integer OR p.host_id = $1::integer)
-       AND lm.body IS NOT NULL
      ORDER BY b.id DESC`,
     [userId],
   );
@@ -608,14 +607,22 @@ export async function listConversations(userId: string): Promise<ChatConversatio
             NULL::text AS booking_id, NULL::text AS kode_booking, p.nama_tempat,
             CASE WHEN p.host_id = $1::integer THEN tenant.nama ELSE owner.nama END AS nama_lain,
             CASE WHEN p.host_id = $1::integer THEN tenant.foto ELSE owner.foto END AS foto,
-            cm.body AS last_message, cm.created_at AS last_message_at,
+            lm.body AS last_message, lm.created_at AS last_message_at,
             cm.place_id::text AS place_id, cm.tenant_id::text AS tenant_id
      FROM chat_messages cm
      JOIN places p ON p.id = cm.place_id
      JOIN users tenant ON tenant.id = cm.tenant_id
      JOIN users owner ON owner.id = p.host_id
+     LEFT JOIN LATERAL (
+       SELECT body, created_at
+       FROM chat_messages m
+       WHERE m.place_id = cm.place_id
+         AND m.tenant_id = cm.tenant_id
+         AND m.deleted_at IS NULL
+       ORDER BY id DESC
+       LIMIT 1
+     ) lm ON true
      WHERE cm.booking_id IS NULL
-       AND cm.deleted_at IS NULL
        AND (p.host_id = $1::integer OR cm.tenant_id = $1::integer)
      ORDER BY cm.place_id, cm.tenant_id, cm.id DESC`,
     [userId],
