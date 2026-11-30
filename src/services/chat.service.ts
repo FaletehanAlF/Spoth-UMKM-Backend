@@ -128,7 +128,8 @@ export async function listMessages(
   bookingId: string,
   userId: string,
 ): Promise<ChatMessage[]> {
-  await pastikanBisaChat(pool, bookingId, userId);
+  const booking = await pastikanBisaChat(pool, bookingId, userId);
+  const contactId = booking.tenant_id === userId ? booking.host_id : booking.tenant_id;
 
   const hasil = await pool.query<{
     id: string; booking_id: string; place_id: string | null; tenant_id: string | null;
@@ -138,9 +139,15 @@ export async function listMessages(
             NULL::text AS place_id, NULL::text AS tenant_id,
             sender_id::text AS sender_id, body, created_at
      FROM chat_messages
-     WHERE booking_id = $1::integer AND deleted_at IS NULL
+     WHERE booking_id = $1::integer
+       AND deleted_at IS NULL
+       AND created_at > COALESCE(
+         (SELECT cleared_at FROM chat_clear_markers
+          WHERE user_id = $2::integer AND contact_id = $3::integer),
+         '1970-01-01T00:00:00Z'::timestamptz
+       )
      ORDER BY id ASC`,
-    [bookingId],
+    [bookingId, userId, contactId],
   );
 
   return hasil.rows.map(toChatMessage);
@@ -260,17 +267,13 @@ export async function clearMessages(
   const booking = await pastikanBisaChat(pool, bookingId, userId);
   const contactId = booking.tenant_id === userId ? booking.host_id : booking.tenant_id;
 
+  // Hanya menyembunyikan pesan lama untuk userId ini. Pesan tetap kirim;
+  // lawan bicara tetap melihat semuanya. Pesan baru setelah `cleared_at` muncul lagi.
   await pool.query(
-    `UPDATE chat_messages cm
-     SET deleted_at = NOW()
-     FROM bookings b
-     JOIN places p ON p.id = b.place_id
-     WHERE cm.booking_id = b.id
-       AND cm.deleted_at IS NULL
-       AND (
-         (b.tenant_id = $1::integer AND p.host_id = $2::integer)
-         OR (b.tenant_id = $2::integer AND p.host_id = $1::integer)
-       )`,
+    `INSERT INTO chat_clear_markers (user_id, contact_id, cleared_at)
+     VALUES ($1::integer, $2::integer, NOW())
+     ON CONFLICT (user_id, contact_id)
+     DO UPDATE SET cleared_at = NOW()`,
     [userId, contactId],
   );
 }
@@ -354,8 +357,18 @@ export async function listPlaceMessages(
      WHERE place_id = $1::integer
        AND tenant_id = $2::integer
        AND deleted_at IS NULL
+       AND created_at > COALESCE(
+         (SELECT cleared_at FROM chat_clear_markers
+          WHERE user_id = $3::integer AND contact_id = $4::integer),
+         '1970-01-01T00:00:00Z'::timestamptz
+       )
      ORDER BY id ASC`,
-    [place.place_id, place.tenant_id],
+    [
+      place.place_id,
+      place.tenant_id,
+      userId,
+      userId === place.host_id ? place.tenant_id : place.host_id,
+    ],
   );
 
   return hasil.rows.map(toChatMessage);
@@ -469,14 +482,16 @@ export async function clearPlaceMessages(
   tenantId?: string,
 ): Promise<void> {
   const place = await pastikanBisaChatTempat(pool, placeId, userId, tenantId);
+  const contactId = lawanBicaraTempat(place, userId);
 
+  // Sama seperti clearMessages: hanya untuk user ini, bukan menghapus pesan
+  // untuk lawan bicara. Pesan baru setelah `cleared_at` tetap muncul.
   await pool.query(
-    `UPDATE chat_messages
-     SET deleted_at = NOW()
-     WHERE place_id = $1::integer
-       AND tenant_id = $2::integer
-       AND deleted_at IS NULL`,
-    [place.place_id, place.tenant_id],
+    `INSERT INTO chat_clear_markers (user_id, contact_id, cleared_at)
+     VALUES ($1::integer, $2::integer, NOW())
+     ON CONFLICT (user_id, contact_id)
+     DO UPDATE SET cleared_at = NOW()`,
+    [userId, contactId],
   );
 }
 
@@ -592,7 +607,15 @@ export async function listConversations(userId: string): Promise<ChatConversatio
      JOIN users owner ON owner.id = p.host_id
      LEFT JOIN LATERAL (
        SELECT body, created_at FROM chat_messages
-       WHERE booking_id = b.id AND deleted_at IS NULL ORDER BY id DESC LIMIT 1
+       WHERE booking_id = b.id
+         AND deleted_at IS NULL
+         AND created_at > COALESCE(
+           (SELECT c.cleared_at FROM chat_clear_markers c
+            WHERE c.user_id = $1::integer
+              AND c.contact_id = CASE WHEN b.tenant_id = $1::integer THEN p.host_id ELSE b.tenant_id END),
+           '1970-01-01T00:00:00Z'::timestamptz
+         )
+       ORDER BY id DESC LIMIT 1
      ) lm ON true
      WHERE (b.tenant_id = $1::integer OR p.host_id = $1::integer)
      ORDER BY b.id DESC`,
@@ -619,6 +642,12 @@ export async function listConversations(userId: string): Promise<ChatConversatio
        WHERE m.place_id = cm.place_id
          AND m.tenant_id = cm.tenant_id
          AND m.deleted_at IS NULL
+         AND m.created_at > COALESCE(
+           (SELECT c.cleared_at FROM chat_clear_markers c
+            WHERE c.user_id = $1::integer
+              AND c.contact_id = CASE WHEN p.host_id = $1::integer THEN cm.tenant_id ELSE p.host_id END),
+           '1970-01-01T00:00:00Z'::timestamptz
+         )
        ORDER BY id DESC
        LIMIT 1
      ) lm ON true
@@ -645,6 +674,12 @@ export async function listConversations(userId: string): Promise<ChatConversatio
          OR (cm.booking_id IS NULL AND (p.host_id = $1::integer OR cm.tenant_id = $1::integer))
        )
        AND cm.created_at > COALESCE(m.last_read_at, '1970-01-01T00:00:00Z'::timestamptz)
+       AND NOT EXISTS (
+         SELECT 1 FROM chat_clear_markers cc
+         WHERE cc.user_id = $1::integer
+           AND cc.contact_id = cm.sender_id
+           AND cm.created_at <= cc.cleared_at
+       )
      GROUP BY cm.sender_id`,
     [userId],
   );
@@ -713,7 +748,13 @@ export async function totalBelumDibaca(userId: string): Promise<number> {
          (cm.booking_id IS NOT NULL AND (b.tenant_id = $1::integer OR p.host_id = $1::integer))
          OR (cm.booking_id IS NULL AND (p.host_id = $1::integer OR cm.tenant_id = $1::integer))
        )
-       AND cm.created_at > COALESCE(m.last_read_at, '1970-01-01T00:00:00Z'::timestamptz)`,
+       AND cm.created_at > COALESCE(m.last_read_at, '1970-01-01T00:00:00Z'::timestamptz)
+       AND NOT EXISTS (
+         SELECT 1 FROM chat_clear_markers cc
+         WHERE cc.user_id = $1::integer
+           AND cc.contact_id = cm.sender_id
+           AND cm.created_at <= cc.cleared_at
+       )`,
     [userId],
   );
 
