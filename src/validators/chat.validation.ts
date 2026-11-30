@@ -16,4 +16,15 @@ export const chatMessageParamSchema = z.object({
   messageId: z.coerce.number().int().positive(),
 });
 
+/** Parameter URL `/place/:placeId`. */
+export const placeIdParamSchema = z.object({
+  placeId: z.coerce.number().int().positive(),
+});
+
+/** Parameter URL `/place/:placeId/messages/:messageId`. */
+export const placeChatMessageParamSchema = z.object({
+  placeId: z.coerce.number().int().positive(),
+  messageId: z.coerce.number().int().positive(),
+});
+
 export type SendMessagePayload = z.infer<typeof sendMessageSchema>;
