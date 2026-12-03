@@ -4,6 +4,8 @@ import bcrypt from 'bcrypt';
 
 import { closeDatabasePool, pool } from '../config/database.js';
 import { ADMIN_FEE } from '../config/constants.js';
+import { DURATION_TYPE, type DurationType } from '../types/domain.js';
+import { calculateEndDate } from '../utils/date.js';
 import { calculatePrice } from '../utils/pricing.js';
 
 /**
@@ -108,7 +110,7 @@ const PLACES: SeedPlace[] = [
     foto: [],
   },
   {
-    nama_tempat: 'Lapak``: PasarOKE',
+    nama_tempat: 'Lapak Pasar OKE',
     kategori: 'LAPAK_USAHA',
     deskripsi:
       'Lapak pinggir jalan dengan akses keluar-masuk kendaraan besar, cocok untuk usaha yang butuh area parkir luas atau bongkar muat barang. Lokasi terbuka dan terlihat jelas dari jalan raya sehingga mudah ditemukan calon pembeli baru.',
@@ -187,30 +189,43 @@ async function seed(): Promise<void> {
   const tenantId = userIds.get('tenant@spoth.test');
   const hostId = userIds.get('host@spoth.test');
 
-  const contohPemesanan = [
+  const contohPemesanan: Array<{
+    place_id: number;
+    tenant_id: number | undefined;
+    jenis_usaha: string;
+    tanggal_mulai: string;
+    jumlah_durasi: number;
+    tipe_durasi: DurationType;
+    status: 'LUNAS' | 'MENUNGGU_PEMBAYARAN';
+  }> = [
     {
       place_id: placeIds[0],
       tenant_id: tenantId,
       jenis_usaha: 'Kedai kopi',
       tanggal_mulai: '2026-12-01',
-      tanggal_selesai: '2026-12-03',
       jumlah_durasi: 3,
+      tipe_durasi: DURATION_TYPE.MINGGUAN,
       status: 'LUNAS' as const,
     },
     {
       place_id: placeIds[1],
       tenant_id: tenantId,
-      jenis_usaha: 'Warung Ø§Ù„Ø¨ÙŠØª',
+      jenis_usaha: 'Warung Al Bait',
       tanggal_mulai: '2026-12-05',
-      tanggal_selesai: '2026-12-05',
       jumlah_durasi: 1,
+      tipe_durasi: DURATION_TYPE.MINGGUAN,
       status: 'MENUNGGU_PEMBAYARAN' as const,
     },
   ];
 
   for (const [index, pemesanan] of contohPemesanan.entries()) {
+    const kolomHarga =
+      pemesanan.tipe_durasi === DURATION_TYPE.BULANAN
+        ? 'harga_bulanan'
+        : 'harga_mingguan';
+
     const placeResult = await pool.query<{ harga: string }>(
-      'SELECT harga FROM places WHERE id = $1',
+      `SELECT ${kolomHarga} AS harga FROM places WHERE id = $1`,
       [pemesanan.place_id],
     );
 
@@ -219,6 +234,11 @@ async function seed(): Promise<void> {
       Number(place.harga),
       pemesanan.jumlah_durasi,
       ADMIN_FEE,
+    );
+    const tanggalSelesai = calculateEndDate(
+      pemesanan.tanggal_mulai,
+      pemesanan.tipe_durasi,
+      pemesanan.jumlah_durasi,
     );
 
     const kodeBooking =
@@ -229,10 +249,10 @@ async function seed(): Promise<void> {
     const bookingResult = await pool.query<{ id: number }>(
       `INSERT INTO bookings (
          kode_booking, place_id, tenant_id, jenis_usaha, tanggal_mulai,
-         tanggal_selesai, jumlah_durasi, total_harga, admin_fee,
+         tanggal_selesai, jumlah_durasi, tipe_durasi, total_harga, admin_fee,
          komisi_platform, pendapatan_host, status
        )
-       VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10, $11, $12)
+       VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10, $11, $12, $13)
        RETURNING id`,
       [
         kodeBooking,
@@ -240,8 +260,9 @@ async function seed(): Promise<void> {
         pemesanan.tenant_id,
         pemesanan.jenis_usaha,
         pemesanan.tanggal_mulai,
-        pemesanan.tanggal_selesai,
+        tanggalSelesai,
         pemesanan.jumlah_durasi,
+        pemesanan.tipe_durasi,
         harga.total_harga,
         harga.admin_fee,
         harga.komisi_platform,
