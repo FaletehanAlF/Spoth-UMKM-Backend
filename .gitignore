@@ -21,3 +21,5 @@ npm-debug.log*
 .freebuff/
 .vibecode/
 AGENTS.md
+.vercel
+.env.local

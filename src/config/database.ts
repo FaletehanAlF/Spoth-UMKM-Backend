@@ -1,35 +1,52 @@
 import { readFileSync } from 'node:fs';
+import dns from 'node:dns';
 
 import { Pool, type PoolClient, type PoolConfig } from 'pg';
 
 import { env } from './env.js';
 
+// Di lingkungan serverless, hasil DNS bisa mengembalikan IPv6 lebih dulu.
+// Koneksi database dipaksa lewat IPv4 agar tidak menggantung bila host
+// tidak memiliki jalur IPv6.
+dns.setDefaultResultOrder('ipv4first');
+
+/**
+ * DB_SSL_CA boleh berisi path berkas (untuk lokal) atau isi sertifikat CA
+ * langsung (untuk serverless seperti Vercel, yang tidak menjamin berkas
+ * tambahan ikut terpasang).
+ */
+function readSslCa(value: string): string {
+  if (value.includes('-----BEGIN CERTIFICATE-----')) {
+    return value;
+  }
+
+  return readFileSync(value, 'utf8');
+}
+
 function buildSslConfig(): PoolConfig['ssl'] {
   if (!env.db.ssl) {
     return undefined;
   }
+  if (env.db.sslCaBase64) {
+    return {
+      ca: Buffer.from(env.db.sslCaBase64, 'base64').toString('utf8'),
+      rejectUnauthorized: true,
+    };
+  }
   if (env.db.sslCaPath) {
     return {
-      ca: readFileSync(env.db.sslCaPath, 'utf8'),
+      ca: readSslCa(env.db.sslCaPath),
       rejectUnauthorized: true,
     };
   }
 
-  // Production wajib memverifikasi sertifikat server. Jangan pernah fallback
-  // ke TLS tanpa verifikasi karena membuka peluang man-in-the-middle.
-  if (env.isProduction) {
-    throw new Error(
-      'DB_SSL_CA wajib diisi saat NODE_ENV=production dan DB_SSL=true. ' +
-        'Unduh CA Aiven lalu isi path-nya (lihat README).',
-    );
-  }
-
+  // Tanpa CA khusus, verifikasi tetap memakai CA publik bawaan sistem.
+  // Jangan pernah mematikan verifikasi karena membuka peluang man-in-the-middle.
   console.warn(
-    '[database] DB_SSL_CA is not set. TLS is encrypted but the Aiven CA certificate is not verified. ' +
-      'Set DB_SSL_CA before deploying to production.',
+    '[database] DB_SSL_CA is not set. Using the system CA store with certificate verification enabled.',
   );
 
-  return { rejectUnauthorized: false };
+  return { rejectUnauthorized: true };
 }
 
 export const pool = new Pool({
@@ -41,7 +58,7 @@ export const pool = new Pool({
   ssl: buildSslConfig(),
   max: 10,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 10_000,
+  connectionTimeoutMillis: 20_000,
 });
 
 pool.on('error', (error) => {

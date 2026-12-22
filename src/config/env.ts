@@ -73,18 +73,61 @@ function toCorsOrigins(
 
 const LOCALHOST_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
+/**
+ * DATABASE_URL (dari marketplace Vercel/Neon) dipakai lebih dulu daripada
+ * DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD. Di lokal cukup isi DB_*.
+ */
+function parseDatabaseUrl(value: string | undefined): URL | undefined {
+  const trimmed = value?.trim();
+
+  if (!trimmed) {
+    return undefined;
+  }
+
+  try {
+    return new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+}
+
+const databaseUrl = parseDatabaseUrl(process.env.DATABASE_URL);
+
+function databaseSetting(
+  fromUrl: (url: URL) => string | undefined,
+  fromEnv: string | undefined,
+): string {
+  if (databaseUrl) {
+    return fromUrl(databaseUrl) ?? '';
+  }
+
+  return fromEnv?.trim() ?? '';
+}
+
 export const env = {
   port: Number(process.env.PORT) || 3000,
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',
   db: {
-    host: process.env.DB_HOST?.trim() ?? '',
-    port: Number(process.env.DB_PORT) || 5432,
-    name: process.env.DB_NAME?.trim() ?? '',
-    user: process.env.DB_USER?.trim() ?? '',
-    password: process.env.DB_PASSWORD ?? '',
-    ssl: toBoolean(process.env.DB_SSL, false),
-    sslCaPath: process.env.DB_SSL_CA?.trim() || undefined,
+    host: databaseSetting((url) => url.hostname, process.env.DB_HOST),
+    port: databaseUrl
+      ? Number(databaseUrl.port) || 5432
+      : Number(process.env.DB_PORT) || 5432,
+    name: databaseSetting(
+      (url) => decodeURIComponent(url.pathname.replace(/^\//, '')),
+      process.env.DB_NAME,
+    ),
+    user: databaseSetting(
+      (url) => decodeURIComponent(url.username),
+      process.env.DB_USER,
+    ),
+    password: databaseSetting(
+      (url) => decodeURIComponent(url.password),
+      process.env.DB_PASSWORD,
+    ),
+    ssl: databaseUrl ? true : toBoolean(process.env.DB_SSL, false),
+    sslCaPath: databaseUrl ? undefined : process.env.DB_SSL_CA?.trim() || undefined,
+    sslCaBase64: databaseUrl ? undefined : process.env.DB_SSL_CA_BASE64?.trim() || undefined,
   },
   jwt: {
     secret: process.env.JWT_SECRET ?? '',
@@ -119,12 +162,7 @@ export function validateProductionConfig(): void {
     return;
   }
 
-  // 1. TLS database: gunakan CA Aiven untuk verifikasi sertifikat penuh.
-  if (env.db.ssl && !env.db.sslCaPath) {
-    throw new Error('DB_SSL_CA wajib diisi pada NODE_ENV=production saat DB_SSL=true.');
-  }
-
-  // 2. CORS: production harus memiliki allowlist origin.
+  // 1. CORS: production harus memiliki allowlist origin.
   if (env.cors.origins === true) {
     throw new Error('CORS_ORIGINS "*" tidak diizinkan pada NODE_ENV=production; isi daftar origin.');
   }
@@ -133,12 +171,12 @@ export function validateProductionConfig(): void {
     throw new Error('CORS_ORIGINS wajib diisi (allowlist) pada NODE_ENV=production.');
   }
 
-  // 3. JWT Secret: harus cukup kuat di production.
+  // 2. JWT Secret: harus cukup kuat di production.
   if (env.jwt.secret.length < 32) {
     throw new Error('JWT_SECRET minimal 32 karakter di NODE_ENV=production.');
   }
 
-  // 4. Midtrans: pembayaran tidak akan berjalan tanpa server key.
+  // 3. Midtrans: pembayaran tidak akan berjalan tanpa server key.
   if (!env.midtrans.serverKey) {
     throw new Error('MIDTRANS_SERVER_KEY wajib diisi pada NODE_ENV=production.');
   }

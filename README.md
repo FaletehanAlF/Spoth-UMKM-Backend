@@ -5,12 +5,12 @@ REST API dan server realtime untuk SPOTH UMKM, marketplace penyewaan lapak usaha
 [![Node](https://img.shields.io/badge/Node.js-24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Express](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)](https://expressjs.com)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Aiven-4169E1?logo=postgresql&logoColor=white)](https://aiven.io)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-4169E1?logo=postgresql&logoColor=white)](https://neon.com)
 [![Endpoints](https://img.shields.io/badge/REST%20endpoint-54-2EA043)](#daftar-endpoint)
 
 Frontend: [FaletehanAlF/Spoth-UMKM-Frontend](https://github.com/FaletehanAlF/Spoth-UMKM-Frontend)
 
-API produksi: https://faletehanalf-production.up.railway.app/api
+API produksi: https://spoth-umkm-api.vercel.app/api
 
 ## Masalah yang diselesaikan
 
@@ -174,10 +174,10 @@ Angka dan aturan ini dikumpulkan di `src/config/constants.ts` dan `src/types/dom
 - Rate limiter membatasi permintaan pada seluruh `/api`, serta batas lebih ketat untuk login, registrasi, dan unggah foto.
 - Seluruh input divalidasi dengan skema Zod sebelum menyentuh service.
 - CORS memakai allowlist origin. Di produksi, server menolak start bila `CORS_ORIGINS` kosong atau berisi `*`.
-- Koneksi database memakai TLS dengan CA Aiven, sehingga sertifikat diverifikasi penuh.
+- Koneksi database memakai TLS dengan verifikasi sertifikat, memakai CA khusus bila disediakan.
 - `TRUST_PROXY=true` ditolak saat start karena header `X-Forwarded-For` bisa dipalsukan untuk melewati rate limiter. Nilai yang diterima adalah jumlah hop atau daftar IP proxy.
 - Webhook Midtrans diverifikasi memakai Signature Secret Key atau Server Key sebelum status pembayaran diubah, sehingga permintaan palsu tidak bisa menandai pesanan lunas.
-- Konfigurasi kritis diperiksa saat start di produksi: `JWT_SECRET` minimal 32 karakter, `DB_SSL_CA` wajib bila SSL aktif, `MIDTRANS_SERVER_KEY` wajib, dan CORS tidak boleh kosong. Server menolak berjalan dengan konfigurasi setengah jadi.
+- Konfigurasi kritis diperiksa saat start di produksi: `JWT_SECRET` minimal 32 karakter, `MIDTRANS_SERVER_KEY` wajib, dan CORS tidak boleh kosong. Server menolak berjalan dengan konfigurasi setengah jadi.
 
 ## Database
 
@@ -212,7 +212,7 @@ Beberapa keputusan skema yang perlu diketahui sebelum mengubahnya:
 ### Prasyarat
 
 - Node.js 20 atau lebih baru
-- Database PostgreSQL, bisa Aiven atau PostgreSQL lokal
+- Database PostgreSQL (Neon di produksi, PostgreSQL lokal untuk pengembangan)
 - Akun Cloudinary untuk unggah foto
 - Akun Midtrans, mode sandbox cukup untuk mencoba pembayaran
 
@@ -255,9 +255,10 @@ ALLOW_SEED=true npm run seed
 |---|---|
 | `PORT` | Port server |
 | `NODE_ENV` | `development` atau `production` |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Kredensial PostgreSQL |
+| `DATABASE_URL` | Connection string PostgreSQL (dipakai lebih dulu daripada `DB_*`; diisi otomatis oleh integrasi Neon di Vercel) |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Kredensial PostgreSQL untuk lokal bila `DATABASE_URL` tidak diisi |
 | `DB_SSL` | `true` untuk koneksi TLS |
-| `DB_SSL_CA` | Path sertifikat CA Aiven, wajib di produksi bila SSL aktif |
+| `DB_SSL_CA` | Path atau isi sertifikat CA (opsional; tanpa ini verifikasi memakai CA publik sistem) |
 | `JWT_SECRET` | Kunci token, minimal 32 karakter di produksi |
 | `JWT_EXPIRES_IN` | Masa berlaku token, bawaan `1d` |
 | `CORS_ORIGINS` | Daftar origin yang diizinkan, dipisah koma |
@@ -269,23 +270,26 @@ ALLOW_SEED=true npm run seed
 | `MIDTRANS_IS_PRODUCTION` | `false` untuk sandbox, `true` untuk uang nyata |
 | `ALLOW_SEED` | Harus `true` agar perintah seed mau berjalan |
 
-Cara mendapat CA Aiven: buka Aiven Console, pilih service PostgreSQL, buka Overview, unduh CA Certificate, simpan misalnya di `certs/aiven-ca.pem`, lalu isi `DB_SSL_CA=./certs/aiven-ca.pem`.
+Cara mendapat CA database: salin sertifikat CA dari penyedia database (Aiven, Neon, dan lainnya), lalu isi `DB_SSL_CA` dengan path berkas (misalnya `./certs/aiven-ca.pem`) atau isi sertifikatnya langsung. Di Vercel, gunakan `DB_SSL_CA_BASE64` bila nilai panjang perlu dikirim lewat CLI.
 
 Catatan keamanan: user database untuk runtime sebaiknya bukan user admin. Cukup beri hak `SELECT`, `INSERT`, `UPDATE`, dan `DELETE` tanpa hak DDL.
 
 ## Deployment
 
-Backend berjalan di Railway, database di Aiven, foto di Cloudinary, dan pembayaran di Midtrans. Alamat produksi: `https://faletehanalf-production.up.railway.app/api`.
+Backend berjalan sebagai Vercel Function, database PostgreSQL di Neon, foto di Cloudinary, dan pembayaran di Midtrans. Alamat produksi: `https://spoth-umkm-api.vercel.app/api`.
 
 Langkah ringkas:
 
-1. Hubungkan repositori ini ke project Railway dan tentukan branch yang dipakai.
-2. Isi seluruh environment variable pada tabel di atas. Nilai rahasia tidak boleh masuk repositori.
-3. Perintah build `npm ci && npm run build`, perintah start `npm start`.
-4. Isi `NODE_ENV=production`. Server akan menolak start bila konfigurasi kritis belum lengkap, jadi kegagalan deploy pertama biasanya menandakan variabel yang belum diisi.
-5. Buka `/api/health` untuk memastikan server dan database terhubung.
-6. Daftarkan URL webhook Midtrans, yaitu `https://faletehanalf-production.up.railway.app/api/payments/webhook`.
-7. Isi `CORS_ORIGINS` dengan alamat frontend web yang dipakai.
+1. Pasang Vercel CLI, login dengan `vercel login`, lalu hubungkan folder ini ke project dengan `vercel link --project spoth-umkm-api`.
+2. Isi environment variable pada project Vercel (bisa lewat dashboard atau `vercel env add`). Nilai rahasia tidak boleh masuk repositori.
+3. Bila database belum ada, buat dari Marketplace Vercel dengan `vercel integration add neon`. Integrasi mengisi `DATABASE_URL` otomatis; skema tabel dibuat dari `database/current-schema.sql`.
+4. Deploy dengan `vercel deploy --prod`. Semua request diarahkan ke `api/index.ts` lewat `vercel.json`, termasuk koneksi WebSocket Socket.IO.
+5. Isi `NODE_ENV=production`. Server menolak berjalan bila konfigurasi kritis belum lengkap, jadi kegagalan deploy pertama biasanya menandakan variabel yang belum diisi.
+6. Buka `/api/health` untuk memastikan server dan database terhubung.
+7. Daftarkan URL webhook Midtrans, yaitu `https://spoth-umkm-api.vercel.app/api/payments/webhook`.
+8. Isi `CORS_ORIGINS` dengan alamat frontend web yang dipakai. Aplikasi Android tidak mengirim origin sehingga tidak terpengaruh CORS.
+
+Catatan: fungsi dijalankan di region `iad1` agar dekat dengan database Neon (US East). Socket.IO berjalan di fungsi yang sama; satu koneksi WebSocket dibatasi durasi maksimum fungsi, lalu aplikasi menyambung ulang otomatis.
 
 Health check mengembalikan `200` beserta `database: connected` saat database terjangkau, dan `503` saat tidak. Saat dokumen ini ditulis, API produksi menjawab `200` dengan database terhubung.
 
@@ -328,7 +332,7 @@ Spoth-UMKM-Beckend/
 ├── database/
 │   ├── migrations/            migrasi berurutan 000 sampai 034
 │   └── seeds/                 data contoh
-├── certs/                     sertifikat CA Aiven
+├── certs/                     sertifikat CA database (opsional)
 ├── .env.example
 ├── package.json
 └── tsconfig.json
